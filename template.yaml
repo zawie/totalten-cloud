@@ -1,0 +1,118 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Total Ten analytics — cheap serverless ingest (HTTP API + Lambda + DynamoDB on-demand)
+
+Parameters:
+  ReadApiKey:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Secret for GET /events (send as x-api-key header). Generate with `openssl rand -hex 24`.
+  AllowedOrigins:
+    Type: CommaDelimitedList
+    Default: 'https://totalten.io,https://www.totalten.io,capacitor://localhost,http://localhost:3000'
+    Description: Browser origins allowed by CORS (adjust to whatever origin the iOS WebView reports).
+  RateLimit:
+    Type: Number
+    Default: 20
+    Description: Steady-state requests/sec cap across the API. Excess gets 429, which caps cost.
+  BurstLimit:
+    Type: Number
+    Default: 50
+  TtlDays:
+    Type: Number
+    Default: 0
+    Description: Auto-delete events after N days (0 = keep forever).
+  BudgetEmail:
+    Type: String
+    Default: ''
+    Description: Optional. If set, emails you when monthly AWS spend forecast passes MonthlyBudgetUsd.
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 5
+
+Conditions:
+  HasBudgetEmail: !Not [!Equals [!Ref BudgetEmail, '']]
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 128
+    Timeout: 5
+
+Resources:
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:          # API Gateway answers the OPTIONS preflight itself (free, no Lambda call)
+        AllowOrigins: !Ref AllowedOrigins
+        AllowMethods: [POST, GET, OPTIONS]
+        AllowHeaders: [content-type, x-api-key]
+        MaxAge: 86400
+      DefaultRouteSettings:
+        ThrottlingRateLimit: !Ref RateLimit
+        ThrottlingBurstLimit: !Ref BurstLimit
+
+  AnalyticsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: handler.handler
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref EventsTable
+          READ_API_KEY: !Ref ReadApiKey
+          TTL_DAYS: !Ref TtlDays
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:PutItem, dynamodb:Query]
+              Resource: !GetAtt EventsTable.Arn
+      Events:
+        Ingest:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /logGameEvent, Method: POST }
+        Read:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /events, Method: GET }
+
+  AnalyticsFunctionLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${AnalyticsFunction}
+      RetentionInDays: 7
+
+  Budget:
+    Type: AWS::Budgets::Budget
+    Condition: HasBudgetEmail
+    Properties:
+      Budget:
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUsd, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100 }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref BudgetEmail }]
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
+  TableName:
+    Value: !Ref EventsTable
