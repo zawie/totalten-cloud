@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/handler.test.mjs"
+    "test": "node --test test/handler.test.mjs",
+    "report": "set -a && . deploy/.secrets.env && set +a && node scripts/report.mjs && open reports/dashboard.html"
   },
   "devDependencies": {
     "@aws-sdk/client-dynamodb": "^3.1193.0",

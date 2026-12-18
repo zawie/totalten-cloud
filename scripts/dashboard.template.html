@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Total Ten analytics</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --surface-0: #f6f6f4; --surface-1: #ffffff; --border: #e4e4e0;
+  --text-primary: #191919; --text-secondary: #666666; --grid: #ececea;
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --surface-0: #111111; --surface-1: #191919; --border: #2c2c2c;
+    --text-primary: #efefef; --text-secondary: #9c9c9c; --grid: #262626;
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+.viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh; padding: 28px clamp(16px, 4vw, 48px) 60px; }
+header h1 { font-size: 22px; margin: 0 0 4px; }
+header p, .note, .sub { color: var(--text-secondary); margin: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 22px 0; }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+.tile .label { color: var(--text-secondary); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.tile .value { font-size: 30px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.tile .hint { color: var(--text-secondary); font-size: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 16px; }
+.card h2 { font-size: 15px; margin: 0 0 2px; }
+.card .sub { font-size: 12.5px; margin-bottom: 10px; }
+.wide { grid-column: 1 / -1; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+svg .val { fill: var(--text-primary); font-size: 11.5px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+.hit { fill: transparent; cursor: default; }
+.hit:hover + .bar, .bar:hover { opacity: .8; }
+#tip { position: fixed; pointer-events: none; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 10px; font-size: 12px; box-shadow: 0 4px 16px rgb(0 0 0 / .12); opacity: 0; transition: opacity .08s; white-space: nowrap; z-index: 9; }
+details { margin-top: 10px; font-size: 12px; color: var(--text-secondary); }
+table { border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
+td, th { padding: 3px 10px 3px 0; text-align: left; border-bottom: 1px solid var(--border); }
+.notes { margin-top: 22px; font-size: 12.5px; color: var(--text-secondary); }
+.notes li { margin: 3px 0; }
+.empty { color: var(--text-secondary); font-size: 13px; padding: 24px 0; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>Total Ten analytics</h1>
+    <p id="meta"></p>
+  </header>
+  <section class="tiles" id="tiles"></section>
+  <section class="grid">
+    <div class="card wide"><h2>Unique players per day</h2><p class="sub">Distinct player IDs with any event that day (by play date, UTC). Includes backfilled history.</p><div id="c-players"></div></div>
+    <div class="card wide"><h2>Games finished per day</h2><p class="sub">Each board ends as a clear (emptied) or a dead end (no move found).</p><div id="c-games"></div></div>
+    <div class="card"><h2>Clear rate by mode</h2><p class="sub">Clears ÷ finished games. Low = the mode is hard to empty.</p><div id="c-clear"></div></div>
+    <div class="card"><h2>Median game length by mode</h2><p class="sub">First move to the end, in minutes.</p><div id="c-dur"></div></div>
+    <div class="card"><h2>How hard are individual boards?</h2><p class="sub">Boards finished at least twice, by clear rate.</p><div id="c-boards"></div></div>
+    <div class="card"><h2>Activity per app open (new tracking only)</h2><p class="sub">Production events since the website got v2 tracking. One open can include several games.</p><div id="c-funnel"></div></div>
+  </section>
+  <ul class="notes" id="notes"></ul>
+</div>
+<div id="tip" role="status"></div>
+<script>
+const D = /*__DATA__*/null;
+const $ = (id) => document.getElementById(id);
+const css = (v) => getComputedStyle(document.querySelector('.viz-root')).getPropertyValue(v).trim();
+const fmt = (n) => n == null ? '—' : n.toLocaleString();
+const pct = (r) => r == null ? '—' : Math.round(r * 100) + '%';
+const mins = (ms) => ms == null ? '—' : (ms / 60000).toFixed(ms < 600000 ? 1 : 0) + ' min';
+const NS = 'http://www.w3.org/2000/svg';
+const el = (tag, attrs = {}, text) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (text != null) e.textContent = text; return e; };
+const tip = $('tip');
+function hover(node, html) {
+  node.addEventListener('mousemove', (ev) => { tip.innerHTML = html; tip.style.opacity = 1; tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + 'px'; tip.style.top = ev.clientY + 14 + 'px'; });
+  node.addEventListener('mouseleave', () => (tip.style.opacity = 0));
+}
+const niceMax = (m) => { if (m <= 0) return 4; if (m <= 20) return Math.ceil(m / 4) * 4; /* integer ticks for small counts */ const p = 10 ** Math.floor(Math.log10(m)); const f = m / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
+// rounded-top bar anchored to the baseline
+const barPath = (x, y, w, h, r = 4) => { r = Math.min(r, w / 2, h); return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`; };
+const hbarPath = (x, y, w, h, r = 4) => { r = Math.min(r, h / 2, w); return `M${x},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h - r}Q${x + w},${y + h} ${x + w - r},${y + h}H${x}Z`; };
+
+function table(rows, cols) {
+  const d = document.createElement('details');
+  d.innerHTML = `<summary>Show data</summary><table><tr>${cols.map((c) => `<th>${c[0]}</th>`).join('')}</tr>${rows.map((r) => `<tr>${cols.map((c) => `<td>${c[1](r)}</td>`).join('')}</tr>`).join('')}</table>`;
+  return d;
+}
+function legend(items) { const l = document.createElement('div'); l.className = 'legend'; l.innerHTML = items.map(([n, c]) => `<span><i style="background:var(${c})"></i>${n}</span>`).join(''); return l; }
+
+// Vertical (optionally stacked) bars over days
+function dayBars(host, rows, series, tipFn) {
+  const W = 900, H = 220, L = 34, B = 22, T = 8;
+  const max = niceMax(Math.max(...rows.map((r) => series.reduce((s, [k]) => s + r[k], 0))));
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', style: `max-width:${W * 1.4}px` });
+  for (let i = 0; i <= 4; i++) { const y = T + (H - T - B) * (1 - i / 4); svg.append(el('line', { x1: L, x2: W, y1: y, y2: y, stroke: css('--grid') })); svg.append(el('text', { x: L - 6, y: y + 4, 'text-anchor': 'end' }, fmt(Math.round(max * i / 4)))); }
+  const bw = (W - L) / rows.length, w = Math.max(1, Math.min(18, bw - 2));
+  rows.forEach((r, i) => {
+    const x = L + i * bw + (bw - w) / 2;
+    let acc = 0;
+    series.forEach(([k, c], si) => {
+      if (!r[k]) return;
+      const h = (H - T - B) * r[k] / max, y = H - B - acc - h;
+      const top = series.slice(si + 1).every(([k2]) => !r[k2]);
+      svg.append(el('path', { d: top ? barPath(x, y, w, Math.max(h - (acc ? 2 : 0), 1)) : `M${x},${y + (acc ? 0 : 0)}h${w}v${Math.max(h - (acc ? 2 : 0), 1)}h${-w}Z`, fill: css(c), class: 'bar' }));
+      acc += h;
+    });
+    const hit = el('rect', { x: L + i * bw, y: T, width: bw, height: H - T - B, class: 'hit' });
+    hover(hit, tipFn(r)); svg.append(hit);
+    if (rows.length <= 31 || r.day.endsWith('-01') || r.day.endsWith('-15')) svg.append(el('text', { x: L + i * bw + bw / 2, y: H - 6, 'text-anchor': 'middle' }, r.day.slice(5)));
+  });
+  host.append(svg);
+}
+
+// Horizontal bars with direct value labels
+function hbars(host, rows, color, val, label, tipFn, maxV) {
+  const rh = 30, W = 460, L = 76, R = 70, H = rows.length * rh + 6;
+  const max = maxV ?? niceMax(Math.max(...rows.map(val).filter((v) => v != null), 0));
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', style: `max-width:${W}px` }); // keep text at 1:1 scale
+  rows.forEach((r, i) => {
+    const y = i * rh + 4, v = val(r);
+    svg.append(el('text', { x: L - 8, y: y + 15, 'text-anchor': 'end' }, r.name));
+    svg.append(el('line', { x1: L, x2: L, y1: y, y2: y + rh - 8, stroke: css('--grid') }));
+    if (v != null && v > 0) svg.append(el('path', { d: hbarPath(L, y, Math.max(2, (W - L - R) * v / max), rh - 10), fill: css(color), class: 'bar' }));
+    svg.append(el('text', { x: L + (v ? (W - L - R) * v / max : 0) + 6, y: y + 15, class: 'val' }, label(r)));
+    const hit = el('rect', { x: 0, y, width: W, height: rh, class: 'hit' }); hover(hit, tipFn(r)); svg.append(hit);
+  });
+  host.append(svg);
+}
+
+if (!D) { document.body.innerHTML = '<p class="empty">No data embedded — run scripts/report.mjs.</p>'; }
+else {
+  const t = D.totals;
+  $('meta').textContent = `Generated ${new Date(D.generatedAt).toLocaleString()} · data from ${D.from} · ${fmt(t.events)} events${D.includeLocal ? ' (incl. dev/local)' : ' (dev/local excluded)'}`;
+  $('tiles').innerHTML = [
+    ['Players', fmt(t.players), 'distinct player IDs'],
+    ['Games finished', fmt(t.finished), `${fmt(t.games)} started`],
+    ['Clear rate', pct(t.clearRate), 'of finished games'],
+    ['Median game', mins(t.medianMs), `from ${fmt(t.nDur)} timed games`],
+  ].map(([l, v, h]) => `<div class="tile"><div class="label">${l}</div><div class="value">${v}</div><div class="hint">${h}</div></div>`).join('');
+
+  const pHost = $('c-players');
+  dayBars(pHost, D.daily, [['players', '--series-1']], (r) => `<b>${r.day}</b><br>${fmt(r.players)} player${r.players === 1 ? '' : 's'}`);
+  pHost.append(table(D.daily.filter((r) => r.players), [['Day', (r) => r.day], ['Players', (r) => r.players]]));
+
+  const gHost = $('c-games');
+  gHost.append(legend([['Clear', '--series-1'], ['Dead end', '--series-2']]));
+  dayBars(gHost, D.daily, [['clear', '--series-1'], ['complete', '--series-2']], (r) => `<b>${r.day}</b><br>${fmt(r.clear)} clears · ${fmt(r.complete)} dead ends<br>${fmt(r.attempt)} boards started`);
+  gHost.append(table(D.daily.filter((r) => r.attempt || r.clear || r.complete), [['Day', (r) => r.day], ['Started', (r) => r.attempt], ['Clears', (r) => r.clear], ['Dead ends', (r) => r.complete]]));
+
+  const modes = D.modes.map((m) => ({ ...m, name: m.mode }));
+  hbars($('c-clear'), modes, '--series-1', (m) => m.clearRate, (m) => m.clearRate == null ? 'no data' : `${pct(m.clearRate)} · n=${m.clear + m.complete}`,
+    (m) => `<b>${m.mode}</b><br>${m.clear} clears / ${m.clear + m.complete} finished`, 1);
+  $('c-clear').append(table(modes, [['Mode', (m) => m.mode], ['Games', (m) => m.games], ['Clears', (m) => m.clear], ['Dead ends', (m) => m.complete], ['Unfinished', (m) => m.abandon], ['Clear rate', (m) => pct(m.clearRate)]]));
+
+  const dHost = $('c-dur');
+  const durRows = modes.flatMap((m) => [{ name: `${m.mode} clear`, v: m.medianClearMs, m }, { name: 'dead end', v: m.medianDeadEndMs, m }]);
+  dHost.append(legend([['Clears', '--series-1'], ['Dead ends', '--series-2']]));
+  const dMax = niceMax(Math.max(...durRows.map((r) => r.v || 0)) / 60000);
+  const half = (key, color) => hbars(dHost, modes.map((m) => ({ name: m.mode, v: m[key] })), color, (r) => r.v && r.v / 60000, (r) => mins(r.v), (r) => `<b>${r.name}</b><br>median ${mins(r.v)}`, dMax);
+  half('medianClearMs', '--series-1'); half('medianDeadEndMs', '--series-2');
+  dHost.append(table(modes, [['Mode', (m) => m.mode], ['Median clear', (m) => mins(m.medianClearMs)], ['Median dead end', (m) => mins(m.medianDeadEndMs)], ['Timed games', (m) => m.nDur]]));
+
+  const bHost = $('c-boards');
+  if (!D.boardsTracked) bHost.innerHTML = '<p class="empty">Not enough repeat plays yet — boards need to be finished at least twice.</p>';
+  else {
+    hbars(bHost, D.boardsHistogram.map((b) => ({ ...b, name: b.bucket })), '--series-3', (b) => b.n, (b) => fmt(b.n), (b) => `<b>${b.bucket} cleared</b><br>${b.n} boards`);
+    bHost.append(Object.assign(document.createElement('p'), { className: 'note', textContent: `${D.boardsTracked} boards tracked. True dead ends (no legal move left): ${D.deadEnds.trueDeadEnd} · stopped with a move available: ${D.deadEnds.moveLeft}.` }));
+  }
+
+  const fHost = $('c-funnel');
+  if (!D.funnel[0].n) fHost.innerHTML = '<p class="empty">No v2 production traffic yet.</p>';
+  else {
+    const top = D.funnel[0].n;
+    hbars(fHost, D.funnel.map((f) => ({ ...f, name: f.step.replace('_', ' ') })), '--series-1', (f) => f.n, (f) => f.step === 'app_open' ? fmt(f.n) : `${fmt(f.n)} · ${(f.n / top).toFixed(2)} per open`, (f) => `<b>${f.step}</b><br>${fmt(f.n)} events`);
+    fHost.append(Object.assign(document.createElement('p'), { className: 'note', textContent: `${fmt(D.sessions)} sessions. ${fmt(D.nullPid)} early events have no player ID (fixed in client 5cad0f3).` }));
+  }
+
+  $('notes').innerHTML = [
+    'Backfilled history has no move logs, so durations there come from attempt → finish timestamps per board.',
+    '"Unfinished" = an attempt with no clear or dead end recorded (left, abandoned, or still in progress).',
+    'Platform "ios" on backfilled events means the website on an iPhone, not the native app.',
+    `Event sources: ${D.sources.map(([k, v]) => `${k} ${fmt(v)}`).join(' · ')}.`,
+  ].map((s) => `<li>${s}</li>`).join('');
+}
+</script>
+</body>
+</html>
