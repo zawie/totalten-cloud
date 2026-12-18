@@ -30,8 +30,9 @@ Parameters:
     Default: 20
   TtlDays:
     Type: Number
-    Default: 0
-    Description: Auto-delete events after N days (0 = keep forever).
+    Default: 731
+    MinValue: 1
+    Description: Delete events N days after the server receives them. 731 >= 24 months, as promised in the privacy policy. Do not set lower without changing the policy, nor higher.
   BudgetEmail:
     Type: String
     Default: ''

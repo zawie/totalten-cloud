@@ -10,7 +10,10 @@ import { replay } from './replay.mjs';
 
 const TABLE = process.env.TABLE_NAME;
 const READ_API_KEY = process.env.READ_API_KEY || '';
+// Privacy policy: "Gameplay records are deleted ... 24 months after we receive them."
+// DynamoDB TTL on expiresAt (epoch SECONDS), counted from receivedAt — never clientTs, so backfills aren't pre-expired.
 const TTL_DAYS = Number(process.env.TTL_DAYS || 0);
+export const expiresAtFor = (receivedAtMs) => (TTL_DAYS > 0 ? Math.floor(receivedAtMs / 1000) + TTL_DAYS * 86400 : undefined);
 const ORIGIN_SECRET = process.env.ORIGIN_SECRET || '';
 
 const GAMEPLAY = new Set(['attempt', 'complete', 'clear', 'abandon', 'game_start']);
@@ -144,7 +147,8 @@ export function validateV2(input) {
 function liveItem(value, source, now) {
   const iso = new Date(now).toISOString();
   const item = { pk: iso.slice(0, 10), sk: `${iso}#${randomUUID()}`, receivedAt: now, source, ...value };
-  if (TTL_DAYS > 0) item.expiresAt = Math.floor(now / 1000) + TTL_DAYS * 86400;
+  const exp = expiresAtFor(now);
+  if (exp) item.expiresAt = exp;
   return item;
 }
 
@@ -228,6 +232,7 @@ async function backfill(event) {
       receivedAt: now, source: build === 'dev' ? 'local' : 'backfill', schema: 2,
       event: e.event, gameCode: e.gameCode, clientTs: e.timestamp, isTutorial: e.isTutorial === true,
       playerId: body.playerId ?? null, platform, appVersion, build,
+      ...(expiresAtFor(now) ? { expiresAt: expiresAtFor(now) } : {}),
     });
   }
   if (items.length) await writeAll(items);

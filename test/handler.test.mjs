@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 process.env.TABLE_NAME = 'T';
 process.env.READ_API_KEY = 'k'.repeat(24);
+process.env.TTL_DAYS = '731';
 const { handler, validateV1, validateV2, _setClient, classifyOrigin } = await import('../src/handler.mjs');
 
 const validate = (raw) => { if (raw.length > 1024) return { error: 'too large' }; try { return validateV1(JSON.parse(raw)); } catch { return { error: 'json' }; } };
@@ -166,4 +167,14 @@ test('replay: Extreme-sized board (15x10) is fast', () => {
   const t = performance.now();
   for (let i = 0; i < 50; i++) replay(g, '');
   assert.ok((performance.now() - t) / 50 < 20);
+});
+
+test('every write carries expiresAt = receivedAt(seconds) + 731 days, incl. backfill', async () => {
+  await handler({ routeKey: 'POST /logGameEvent', body: JSON.stringify(good) });
+  const live = sent.at(-1).Item;
+  assert.equal(live.expiresAt, Math.floor(live.receivedAt / 1000) + 731 * 86400);
+  assert.ok(live.expiresAt < 1e11); // seconds, not ms
+  await handler({ routeKey: 'POST /backfill', body: JSON.stringify({ version: 2, playerId: null, events: [{ event: 'clear', gameCode: '1,9', timestamp: 1700000000001, isTutorial: false }] }) });
+  const bf = sent.at(-1).RequestItems.T[0].PutRequest.Item;
+  assert.equal(bf.expiresAt, Math.floor(bf.receivedAt / 1000) + 731 * 86400); // from receipt, not play time
 });
