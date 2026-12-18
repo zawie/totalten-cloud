@@ -8,17 +8,26 @@ Parameters:
     NoEcho: true
     MinLength: 16
     Description: Secret for GET /events (send as x-api-key header). Generate with `openssl rand -hex 24`.
-  AllowedOrigins:
-    Type: CommaDelimitedList
-    Default: 'https://totalten.io,https://www.totalten.io,capacitor://localhost,http://localhost:3000'
-    Description: Browser origins allowed by CORS (adjust to whatever origin the iOS WebView reports).
+  OriginSecret:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Optional. If set, every request must carry x-origin-secret (added by a Cloudflare Transform Rule); direct hits get 403.
+  DomainName:
+    Type: String
+    Default: ''
+    Description: Optional custom domain, e.g. analytics.totalten.io. When set, the default execute-api URL is disabled.
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM cert ARN (same region) for DomainName.
   RateLimit:
     Type: Number
-    Default: 20
+    Default: 5
     Description: Steady-state requests/sec cap across the API. Excess gets 429, which caps cost.
   BurstLimit:
     Type: Number
-    Default: 50
+    Default: 20
   TtlDays:
     Type: Number
     Default: 0
@@ -33,6 +42,7 @@ Parameters:
 
 Conditions:
   HasBudgetEmail: !Not [!Equals [!Ref BudgetEmail, '']]
+  HasDomain: !Not [!Equals [!Ref DomainName, '']]
 
 Globals:
   Function:
@@ -61,11 +71,7 @@ Resources:
   HttpApi:
     Type: AWS::Serverless::HttpApi
     Properties:
-      CorsConfiguration:          # API Gateway answers the OPTIONS preflight itself (free, no Lambda call)
-        AllowOrigins: !Ref AllowedOrigins
-        AllowMethods: [POST, GET, OPTIONS]
-        AllowHeaders: [content-type, x-api-key]
-        MaxAge: 86400
+      DisableExecuteApiEndpoint: !If [HasDomain, true, false]   # custom domain becomes the only way in
       DefaultRouteSettings:
         ThrottlingRateLimit: !Ref RateLimit
         ThrottlingBurstLimit: !Ref BurstLimit
@@ -80,10 +86,11 @@ Resources:
           TABLE_NAME: !Ref EventsTable
           READ_API_KEY: !Ref ReadApiKey
           TTL_DAYS: !Ref TtlDays
+          ORIGIN_SECRET: !Ref OriginSecret
       Policies:
         - Statement:
             - Effect: Allow
-              Action: [dynamodb:PutItem, dynamodb:Query]
+              Action: [dynamodb:PutItem, dynamodb:BatchWriteItem, dynamodb:Query]
               Resource: !GetAtt EventsTable.Arn
       Events:
         Ingest:
@@ -92,6 +99,32 @@ Resources:
         Read:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /events, Method: GET }
+        Batch:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /events/batch, Method: POST }
+        Backfill:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /backfill, Method: POST }
+        Preflight:   # CORS handled in the function so `Origin: null` (iOS WKWebView) gets headers too
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/{proxy+}', Method: OPTIONS }
+
+  CustomDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref DomainName
+      DomainNameConfigurations:
+        - { CertificateArn: !Ref CertificateArn, EndpointType: REGIONAL, SecurityPolicy: TLS_1_2 }
+
+  CustomDomainMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasDomain
+    DependsOn: HttpApiApiGatewayDefaultStage
+    Properties:
+      DomainName: !Ref CustomDomain
+      ApiId: !Ref HttpApi
+      Stage: $default
 
   AnalyticsFunctionLogs:
     Type: AWS::Logs::LogGroup
@@ -113,6 +146,11 @@ Resources:
 
 Outputs:
   ApiUrl:
+    Description: Disabled once DomainName is set
     Value: !Sub https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com
   TableName:
     Value: !Ref EventsTable
+  CloudflareCnameTarget:
+    Condition: HasDomain
+    Description: Point the Cloudflare CNAME (proxied) here
+    Value: !GetAtt CustomDomain.RegionalDomainName
